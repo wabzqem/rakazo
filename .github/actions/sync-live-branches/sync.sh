@@ -58,11 +58,17 @@ if [[ "$old_web" == "$new_web" && "$old_ios" == "$new_ios" ]]; then
 fi
 
 # Atomic, ordinary pushes reject concurrent changes without rewriting either branch.
-if ! git push --atomic origin \
-  "$new_web:refs/heads/$web_branch" "$new_ios:refs/heads/$ios_branch"; then
+if ! push_result="$(git push --atomic origin \
+  "$new_web:refs/heads/$web_branch" "$new_ios:refs/heads/$ios_branch" 2>&1)"; then
+  printf '%s\n' "$push_result" >&2
   printf 'Push rejected. Neither remote branch was updated; check for concurrent changes or token permissions.\n' >> "$summary"
+  annotation="${push_result//%/%25}"
+  annotation="${annotation//$'\r'/%0D}"
+  annotation="${annotation//$'\n'/%0A}"
+  printf '::error title=Branch push rejected::%s\n' "$annotation"
   exit 1
 fi
+printf '%s\n' "$push_result"
 printf '| Branch | Previous | Updated |\n| --- | --- | --- |\n' >> "$summary"
 printf '| `%s` | `%s` | `%s` |\n' "$web_branch" "$old_web" "$new_web" >> "$summary"
 printf '| `%s` | `%s` | `%s` |\n' "$ios_branch" "$old_ios" "$new_ios" >> "$summary"
