@@ -1,0 +1,89 @@
+name: Build self-host app image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch, tag or commit in this repository to build
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-host-app-${{ inputs.source_ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish linux/amd64 app
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+      - name: Resolve source and image
+        id: source
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/app"
+          revision="$(git rev-parse HEAD)"
+          printf 'image=%s\nrevision=%s\ntag=%s:sha-%s\n' \
+            "$image" "$revision" "$image" "$revision" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build app image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: infra/compose/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ steps.source.outputs.tag }}
+          build-args: GIT_SHA=${{ steps.source.outputs.revision }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+          cache-from: type=gha,scope=self-host-app-amd64
+          cache-to: type=gha,mode=max,scope=self-host-app-amd64
+          provenance: false
+          sbom: false
+      - name: Check image before publishing
+        env:
+          IMAGE_TAG: ${{ steps.source.outputs.tag }}
+          EXPECTED_REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          actual="$(docker run --rm --entrypoint node "$IMAGE_TAG" -p 'process.env.GIT_SHA')"
+          test "$actual" = "$EXPECTED_REVISION"
+          bash infra/compose/check-image.sh "$IMAGE_TAG" linux/amd64
+      - name: Publish checked image
+        id: publish
+        env:
+          IMAGE_TAG: ${{ steps.source.outputs.tag }}
+        run: docker push "$IMAGE_TAG"
+      - name: Record deployment image
+        env:
+          IMAGE_TAG: ${{ steps.source.outputs.tag }}
+          SOURCE_REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          image_digest="$(docker image inspect "$IMAGE_TAG" --format '{{index .RepoDigests 0}}')"
+          {
+            printf '## App image ready\n\n'
+            printf 'Source commit: `%s`\n\n' "$SOURCE_REVISION"
+            printf 'Commit tag: `%s`\n\n' "$IMAGE_TAG"
+            printf 'Pinned deployment image: `%s`\n\n' "$image_digest"
+            printf 'Pull this image on the server; no server-side build is needed.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
